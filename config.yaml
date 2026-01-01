@@ -1,0 +1,50 @@
+# Paper Analysis System Configuration
+# ====================================
+# Copy this file and customize as needed.
+# The system will use these values if config.yaml exists.
+
+# API settings
+temperature: 0.7
+
+# Maximum tokens for responses (adjust for longer outputs)
+# Higher values allow for more detailed analysis but cost more
+max_tokens:
+  default: 8192
+  anthropic: 8192
+  openai: 8192
+  gemini: 8192
+  openrouter: 8192
+
+# Request timeout in seconds (increase for slow connections)
+timeout: 300
+
+# Retry settings for API calls
+retry:
+  max_retries: 3
+  base_delay: 2.0
+  max_delay: 60.0
+
+# Agent execution settings
+agents:
+  # Run agents 1-6 in parallel (faster but uses more API quota)
+  run_parallel: false
+  # Number of parallel workers (if run_parallel is true)
+  parallel_workers: 3
+  # Skip Agent 2 for non-LLM papers (requires Agent 0 routing)
+  conditional_agent_2: true
+
+# Paper validation settings
+validation:
+  # Minimum character count for valid paper
+  min_paper_length: 1000
+  # Minimum word count
+  min_paper_words: 200
+  # Maximum ratio of non-alphanumeric characters (garbage detection)
+  max_garbage_ratio: 0.3
+
+# Logging settings
+logging:
+  # Log level: DEBUG, INFO, WARNING, ERROR, CRITICAL
+  level: INFO
+  # Uncomment to log to file:
+  # file: paper_analysis.log
