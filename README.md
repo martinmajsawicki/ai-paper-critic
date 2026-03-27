@@ -1,99 +1,65 @@
-# Paper Analysis System
+# AI Paper Critic
 
-**Multi-model AI paper analysis with 8-agent architecture**
+**Multi-agent system for critical analysis of scientific papers**
 
-A systematic framework for critically analyzing scientific papers using 8 specialized AI agents. Works with Claude, OpenAI, Gemini, and 200+ models via OpenRouter. Generates both **technical analysis** and **public-facing digests** in English and Polish.
+8 specialized AI agents examine a research paper from 7 independent perspectives — methodology, prompts, benchmarks, safety, reproducibility, claims, and synthesis — producing a technical report and public digests in English and Polish.
 
----
+## Why this exists
 
-## Quick Start
+LLMs are sycophantic by default. Ask any model to summarize a paper and you'll get: *"This groundbreaking study presents a novel framework..."* — polite, enthusiastic, and useless for actual critical reading.
+
+I built this system to break that pattern. Instead of one model producing one agreeable summary, 8 agents with enforced critical perspectives analyze the same paper. Each agent has a narrow focus and explicit instructions to find what's **missing**, not just describe what's there.
+
+The result: an honest, multi-lens assessment that catches overclaims, hidden biases, reproducibility gaps, and prompt sensitivity — things a single polite summary would never surface.
+
+## How it works
+
+```
+Paper → Agent 0 (Router) → Agents 1-6 (parallel) → Agent 7 (Synthesis) → Output
+```
+
+| Agent | Perspective | Key question |
+|-------|------------|--------------|
+| 0 — Orchestrator | Paper type detection, shared context | What kind of paper is this? What should we skip? |
+| 1 — Methodology | Experimental design vs. reality | Does the experiment actually model what it claims to? |
+| 2 — Prompts | Instruction sensitivity (LLM papers only) | Do results change if you rephrase the prompt? |
+| 3 — Benchmarks | Test validity and ecological realism | Do these benchmarks prove what authors say they prove? |
+| 4 — Safety & Bias | Threat model, fairness, misuse potential | Who could misuse this? What groups are harmed? |
+| 5 — Reproducibility | Evidence quality, statistical rigor | Can anyone actually replicate this? |
+| 6 — Claims | Evidence-to-claim mapping, overclaims | Do the numbers support the conclusions? |
+| 7 — Synthesis | Integration + public digests (EN/PL) | What's the honest verdict across all lenses? |
+
+Agent 0 detects the paper type (LLM, CV, ML, Systems, Theory) and routes intelligently — e.g., skipping prompt analysis for computer vision papers where prompts don't exist.
+
+## Prompt engineering techniques
+
+The agents' prompts are designed around one observation: **LLMs default to being polite, general, and confirmatory.** Every technique below is a countermeasure:
+
+- **GOOD/BAD output examples** — forces concrete metrics instead of vague statements
+- **"Do not summarize the entire paper"** — prevents agents from re-summarizing instead of analyzing their lens
+- **"Identify what is MISSING"** — counteracts confirmation bias; LLMs describe what exists, not what's absent
+- **Binary verdicts** (`deployment_ready: true/false`, `overclaims_detected: true/false`) — prevents hedging
+- **ID labeling (P1, P2, V1, E1...)** — preserves traceability across multi-agent pipeline
+- **Routing / conditional execution** — prevents hallucination when analysis is irrelevant
+- **"Not a translation"** — Polish digest must sound native, not like translated English
+
+Full analysis of all prompt techniques: see [PUBLIC_DIGEST_GUIDE.md](PUBLIC_DIGEST_GUIDE.md) → "Agent Architecture & Prompt Design" section.
+
+## Quick start
 
 ```bash
-cd paper-analysis-system
+git clone https://github.com/martinmajsawicki/ai-paper-critic.git
+cd ai-paper-critic
 
-# First time setup
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env && nano .env  # Add your API key
 
-# Run
+cp .env.example .env
+# Edit .env — add your API key (OpenRouter recommended)
+
 python cli.py
 ```
-
-**Daily use:**
-```bash
-source venv/bin/activate
-python cli.py
-```
-
----
-
-## Features
-
-| Feature | Description |
-|---------|-------------|
-| **8-Agent Pipeline** | Orchestrator + 7 specialized analysis agents |
-| **Smart Routing** | Agent 0 detects paper type, skips irrelevant agents |
-| **Multi-Model** | Claude, GPT, Gemini, 200+ via OpenRouter |
-| **Parallel Execution** | Run agents 1-6 simultaneously (3-5x faster) |
-| **Batch Mode** | Analyze multiple papers in one session |
-| **Resume Capability** | Continue interrupted analyses |
-| **Multi-Format** | PDF, EPUB, XPS, MOBI, TXT, MD, and more |
-| **Retry Logic** | Automatic retry with exponential backoff |
-| **Configurable** | Customize via `config.yaml` |
-
----
-
-## 8-Agent Analysis Pipeline
-
-```
-Paper Input
-    │
-    ▼
-┌─────────────────────────────────────┐
-│  Agent 0: Orchestrator              │  ← Detects paper type
-│  - Paper type detection             │  ← Routes to appropriate agents
-│  - Creates shared summary           │
-└─────────────────────────────────────┘
-    │
-    ▼
-┌─────────────────────────────────────┐
-│  Agents 1-6: Analysis               │  ← Can run in parallel
-│  1. Methodology & Representation    │
-│  2. Prompts & Instructions *        │  ← *Only for LLM papers
-│  3. Benchmarks & Task-Ecology       │
-│  4. Safety, Bias & Threats          │
-│  5. Reproducibility & Evidence      │
-│  6. Conclusions & Claims            │
-└─────────────────────────────────────┘
-    │
-    ▼
-┌─────────────────────────────────────┐
-│  Agent 7: Synthesis                 │  ← Integrates all outputs
-│  - Technical synthesis              │
-│  - Public digest (English)          │
-│  - Public digest (Polish)           │
-└─────────────────────────────────────┘
-    │
-    ▼
-Results saved to: results/{Paper}{Date}{Model}/
-```
-
-### Paper Type Detection
-
-Agent 0 automatically detects paper type and routes accordingly:
-
-| Paper Type | Agent 2 (Prompts) | Notes |
-|------------|-------------------|-------|
-| `LLM_EVAL` | Runs | Prompts are central |
-| `COMPUTER_VISION` | Skipped | No prompts typically |
-| `TRADITIONAL_ML` | Conditional | If prompts mentioned |
-| `SYSTEMS` | Skipped | Infrastructure focus |
-| `THEORY` | Skipped | Mathematical focus |
-| `OTHER` | Runs | Better safe than sorry |
-
----
 
 ## Usage
 
@@ -103,168 +69,109 @@ Agent 0 automatically detects paper type and routes accordingly:
 python cli.py
 ```
 
-Options:
-1. Choose connection (OpenRouter / Direct API)
-2. Select model from menu
-3. Choose mode (Single / Batch)
-4. Select paper(s)
-5. Enable parallel execution (optional)
+Guides you through: connection method → model selection → paper selection → execution mode (sequential/parallel/batch).
 
-### Command Line
+### Command line
 
 ```bash
-# Basic usage
-python orchestrator.py papers/your_paper.pdf
+# Basic
+python orchestrator.py papers/paper.pdf
 
-# With parallel execution (3-5x faster)
-python orchestrator.py papers/your_paper.pdf --parallel
+# Parallel execution (3-5x faster)
+python orchestrator.py papers/paper.pdf --parallel
 
 # Resume interrupted analysis
-python orchestrator.py papers/your_paper.pdf --resume
-
-# Custom config file
-python orchestrator.py papers/your_paper.pdf --config my_config.yaml
-
-# Verbose logging
-python orchestrator.py papers/your_paper.pdf --verbose
+python orchestrator.py papers/paper.pdf --resume
 ```
 
-### Batch Mode
+### Batch mode
 
-Analyze multiple papers:
-```bash
-python cli.py
-# Select "Batch mode (multiple papers)"
-# Enter: 1,3,5 or "all"
+Analyze multiple papers in one session — select "Batch mode" in CLI or pass multiple files.
+
+## Supported models
+
+Via [OpenRouter](https://openrouter.ai) (recommended) or direct API:
+
+| Tier | Model | Context | Notes |
+|------|-------|---------|-------|
+| SOTA | Claude Opus 4.6 | 1M | Best critical analysis quality |
+| SOTA | GPT-5.4 | 1M | Strong alternative, cheaper |
+| Mid | Gemini 3.1 Pro | 1M | Good balance of quality and cost |
+| Mid | Kimi K2.5 | 262K | MoE 1T params, strong reasoning |
+| Budget | DeepSeek V3.2 | 128K | 90% quality for 1/50th the price |
+| Budget | Gemini 3.1 Flash Lite | 1M | Ultra-cheap, good for batch |
+
+Direct API support: Anthropic Claude, OpenAI GPT, Google Gemini.
+
+## Supported file formats
+
+**Documents** (via PyMuPDF): PDF, EPUB, XPS, MOBI, FB2, CBZ, SVG
+
+**Text**: TXT, MD, RST, TEX
+
+## Output
+
+```
+results/{PaperName}{Date}{Model}/
+├── final_synthesis.md       ← start here
+├── agent_00_orchestrator.md
+├── agent_1_output.md
+├── agent_2_output.md        ← only for LLM papers
+├── agent_3_output.md
+├── agent_4_output.md
+├── agent_5_output.md
+└── agent_6_output.md
 ```
 
----
-
-## Supported File Formats
-
-### Document Formats (via PyMuPDF)
-- `.pdf` - PDF documents
-- `.epub` - E-books
-- `.xps` - Microsoft XPS
-- `.mobi` - Kindle format
-- `.fb2` - FictionBook
-- `.cbz` - Comic book archives
-- `.svg` - Vector graphics
-
-### Text Formats
-- `.txt` - Plain text
-- `.md` - Markdown
-- `.rst` - reStructuredText
-- `.tex` - LaTeX
-
----
+`final_synthesis.md` contains:
+1. **Technical synthesis** — cross-agent critical analysis with preserved metrics
+2. **Public digest (English)** — 200-300 words, narrative, skeptical
+3. **Public digest (Polish)** — native Polish, not translated
 
 ## Configuration
 
-### Environment Variables (`.env`)
+### API keys (`.env`)
 
 ```bash
-# OpenRouter (recommended - 200+ models)
+# OpenRouter (recommended — 200+ models)
 OPENROUTER_API_KEY=sk-or-v1-your-key
-OPENROUTER_MODEL=anthropic/claude-3.5-sonnet
 
-# Or use direct APIs:
+# Or direct APIs:
 ANTHROPIC_API_KEY=sk-ant-...
-CLAUDE_MODEL=claude-sonnet-4-20250514
-
 OPENAI_API_KEY=sk-...
-OPENAI_MODEL=gpt-4-turbo
-
 GOOGLE_API_KEY=...
-GEMINI_MODEL=gemini-2.0-flash-exp
 ```
 
-### Configuration File (`config.yaml`)
+### Analysis settings (`config.yaml`)
 
 ```yaml
-# API settings
 temperature: 0.7
 max_tokens:
   default: 8192
-  anthropic: 8192
-  openai: 8192
-
-# Request timeout (seconds)
 timeout: 300
-
-# Retry settings
 retry:
   max_retries: 3
   base_delay: 2.0
-
-# Agent execution
 agents:
-  run_parallel: false      # Set true for parallel execution
-  parallel_workers: 3      # Number of concurrent agents
-  conditional_agent_2: true  # Skip Agent 2 for non-LLM papers
-
-# Paper validation
-validation:
-  min_paper_length: 1000
-  min_paper_words: 200
+  run_parallel: false
+  parallel_workers: 3
+  conditional_agent_2: true
 ```
 
----
-
-## Output Structure
+## Project structure
 
 ```
-results/{PaperName}{DDMMYYYY}{Model}/
-├── final_synthesis.md       ← START HERE
-├── agent_00_orchestrator.md ← Paper type detection
-├── agent_1_output.md        ← Methodology
-├── agent_2_output.md        ← Prompts (if applicable)
-├── agent_3_output.md        ← Benchmarks
-├── agent_4_output.md        ← Safety
-├── agent_5_output.md        ← Reproducibility
-└── agent_6_output.md        ← Conclusions
-```
-
-### final_synthesis.md Contains:
-
-1. **Technical Synthesis**
-   - Core findings with metrics
-   - Mechanism explanation
-   - Prompt-dependent effects
-   - Visual evidence integration
-   - Interpretive scope boundaries
-
-2. **Public Digest (English)** - 200-300 words, ready to publish
-
-3. **Public Digest (Polish)** - 200-300 words, ready to publish
-
----
-
-## Performance
-
-| Paper Size | Sequential | Parallel |
-|------------|------------|----------|
-| 8 pages | ~3 min | ~1.5 min |
-| 20 pages | ~8 min | ~3 min |
-| 45 pages | ~15 min | ~6 min |
-
-*Times vary by model and API latency*
-
----
-
-## Directory Structure
-
-```
-paper-analysis-system/
-├── cli.py                  # Interactive CLI
-├── orchestrator.py         # Main orchestration engine
-├── workflow_manager.py     # File/workflow management
-├── utils.py                # Shared utilities
-├── config.yaml             # Configuration file
-├── .env                    # API keys (create from .env.example)
-│
-├── agents/                 # Agent system prompts
+ai-paper-critic/
+├── cli.py                     # Interactive CLI
+├── orchestrator.py            # Agent orchestration engine
+├── workflow_manager.py        # File and workflow management
+├── utils.py                   # Shared utilities
+├── detect_model.py            # Model detection helper
+├── config.yaml                # Configuration
+├── .env.example               # API key template
+├── agents/                    # Agent system prompts (the core)
 │   ├── agent_00_orchestrator.md
+│   ├── agent_0_preprocessing.md
 │   ├── agent_1_methodology.md
 │   ├── agent_2_prompts.md
 │   ├── agent_3_benchmarks.md
@@ -272,63 +179,11 @@ paper-analysis-system/
 │   ├── agent_5_reproducibility.md
 │   ├── agent_6_conclusions.md
 │   └── agent_7_synthesis.md
-│
-├── papers/                 # Input papers
-├── results/                # Analysis outputs
-└── tests/                  # Test suite
+├── PUBLIC_DIGEST_GUIDE.md     # Digest guidelines + agent architecture docs
+├── papers/                    # Your papers (not tracked)
+├── results/                   # Analysis outputs (not tracked)
+└── tests/                     # Test suite
 ```
-
----
-
-## Testing
-
-```bash
-# Run all tests
-python -m pytest tests/ -v
-
-# Run specific test
-python -m pytest tests/test_core.py::TestWorkflowManager -v
-```
-
----
-
-## Available Models (OpenRouter)
-
-| # | Model | Best For |
-|---|-------|----------|
-| 1 | Claude 3.5 Sonnet | Best overall quality |
-| 2 | GPT-4o | Multimodal analysis |
-| 3 | GPT-5.1 | Latest capabilities |
-| 4 | Gemini 3 Pro | Google's latest |
-| 5 | Grok Code Fast | Code-heavy papers |
-| 6 | Kimi K2 Thinking | Extended reasoning |
-| 7 | Qwen 3 VL | Multimodal |
-| 8 | MiniMax M2 | Cost-effective |
-| 9 | GPT OSS 120B | Open source |
-
-**200+ more available via OpenRouter**
-
----
-
-## Troubleshooting
-
-| Issue | Solution |
-|-------|----------|
-| API key not found | Check `.env` exists with correct format |
-| Analysis interrupted | Use `--resume` flag to continue |
-| Rate limit errors | Retry logic handles automatically |
-| Long paper timeout | Increase `timeout` in config.yaml |
-| PDF extraction fails | Check PyMuPDF: `pip install pymupdf` |
-
-### Resume Interrupted Analysis
-
-```bash
-python orchestrator.py papers/paper.pdf --resume
-```
-
-The system saves state after each agent completes.
-
----
 
 ## Requirements
 
@@ -337,24 +192,10 @@ The system saves state after each agent completes.
 - API key from any supported provider
 - Internet connection
 
----
+## Inspiration and credit
 
-## API Documentation
-
-- **OpenRouter:** https://openrouter.ai/docs
-- **Claude:** https://docs.anthropic.com
-- **OpenAI:** https://platform.openai.com/docs
-- **Gemini:** https://ai.google.dev/docs
-
----
+The agent prompts and analysis perspectives were developed through iterative experimentation with scientific papers from AI/ML, social science, and media studies. The system was built with assistance from Claude (Anthropic).
 
 ## License
 
-MIT License - See LICENSE file for details.
-
----
-
-**Start analyzing:**
-```bash
-python cli.py
-```
+MIT — do whatever you want with it. Attribution appreciated.

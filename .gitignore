@@ -34,3 +34,9 @@ results/
 *.tmp
 *.log
 *.bak
+
+# macOS app launchers
+*.command
+
+# Presentations (private)
+prezentacja-*.html

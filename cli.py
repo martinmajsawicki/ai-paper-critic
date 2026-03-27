@@ -60,17 +60,17 @@ DIRECT_MODELS: Dict[str, Dict[str, Any]] = {
     }
 }
 
-# OpenRouter models (sorted by capability/usefulness)
+# OpenRouter models (sorted by tier: SOTA → mid → budget)
 OPENROUTER_MODELS: List[Tuple[str, str]] = [
-    ("anthropic/claude-3.5-sonnet", "Claude 3.5 Sonnet (best quality)"),
-    ("openai/gpt-4o", "GPT-4o (multimodal, excellent)"),
-    ("openai/gpt-5.1", "GPT-5.1 (latest GPT)"),
-    ("google/gemini-3-pro-preview", "Gemini 3 Pro Preview (latest)"),
-    ("x-ai/grok-code-fast-1", "Grok Code Fast (specialized)"),
-    ("moonshotai/kimi-k2-thinking", "Kimi K2 Thinking (reasoning)"),
-    ("qwen/qwen3-vl-235b-a22b-instruct", "Qwen 3 VL (multimodal)"),
-    ("minimax/minimax-m2", "MiniMax M2 (cost-effective)"),
-    ("openai/gpt-oss-120b", "GPT OSS 120B (open source)"),
+    # --- SOTA (best quality) ---
+    ("anthropic/claude-opus-4.6",         "Claude Opus 4.6 (1M ctx, best quality)"),
+    ("openai/gpt-5.4",                    "GPT-5.4 (1M ctx, latest OpenAI)"),
+    # --- Mid-tier (good balance) ---
+    ("google/gemini-3.1-pro",             "Gemini 3.1 Pro (1M ctx, strong)"),
+    ("moonshotai/kimi-k2.5",              "Kimi K2.5 (262K ctx, MoE 1T params)"),
+    # --- Budget (cost-effective) ---
+    ("deepseek/deepseek-v3.2",            "DeepSeek V3.2 (128K ctx, ultra-cheap)"),
+    ("google/gemini-3.1-flash-lite",      "Gemini 3.1 Flash Lite (1M ctx, cheapest)"),
 ]
 
 

@@ -1,6 +1,0 @@
-D. Hybrid Model Architecture
-The proposed hybrid architecture fuses forensic and deep learning features through a dedicated fusion layer that enables joint learning. Unlike conventional approaches that independently apply deep learning or forensic analysis, the proposed framework integrates both feature domains within a unified learning process. The fusion layer is not a simple concatenation but a trainable joint-representation space that learns correlations between forensic cues and deep model embeddings.
-
-The framework draws upon both forensic and deep learning-based features. Forensic analysis was performed by extracting noise residuals through PRNU, which captures inconsistencies in sensor noise; by analyzing JPEG compression patterns through block-level quantization artifacts to detect anomalies in compression traces; and by deriving frequency-domain descriptors such as DCT coefficients and spectral distributions.
-
-Deep learning representations are extracted from convolutional neural networks (CNNs) and vision transformers (ViTs), which capture hierarchical visual patterns and spatial relationships in the image data.
