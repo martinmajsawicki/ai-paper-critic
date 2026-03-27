@@ -6,6 +6,7 @@ Manages paper reading, result directories, and agent outputs.
 
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -90,19 +91,49 @@ class WorkflowManager:
         self.results_dir = self.script_dir / "results" / self.paper_id
         self.agent_outputs: Dict[int, str] = {}
 
+    @staticmethod
+    def _sanitize_paper_name(name: str, max_len: int = 50) -> str:
+        """
+        Sanitize paper filename for use as directory name.
+
+        Removes URL artifacts, special characters, and truncates cleanly.
+
+        Args:
+            name: Raw paper filename (without extension)
+            max_len: Maximum character length
+
+        Returns:
+            Clean, filesystem-safe name
+        """
+        # Remove URL artifacts
+        name = re.sub(r'https?:?/?/?', '', name)
+        name = re.sub(r'arxiv\.org[:/]+(abs|pdf)[:/]+', '', name)
+        # Remove special characters except spaces, hyphens, alphanumeric
+        name = re.sub(r'[^\w\s-]', '', name)
+        # Collapse whitespace and newlines into hyphens
+        name = re.sub(r'\s+', '-', name.strip())
+        # Remove consecutive hyphens
+        name = re.sub(r'-{2,}', '-', name)
+        # Strip leading/trailing hyphens
+        name = name.strip('-')
+        # Truncate without cutting mid-word
+        if len(name) > max_len:
+            name = name[:max_len].rsplit('-', 1)[0]
+        return name or 'unnamed-paper'
+
     def _generate_paper_id(self) -> str:
         """
-        Generate unique paper ID in format: {PaperName}{DDMMYYYY}{Model}.
+        Generate unique paper ID in format: {SanitizedName}_{DDMMYYYY}_{Model}.
 
         Returns:
             Unique identifier string
         """
-        paper_name = self.paper_path.stem
+        paper_name = self._sanitize_paper_name(self.paper_path.stem)
         # Format: DDMMYYYY
         date_str = datetime.now().strftime("%d%m%Y")
         # Capitalize model name (e.g., "Haiku", "Sonnet")
         model_short = self.model_name.capitalize()
-        return f"{paper_name}{date_str}{model_short}"
+        return f"{paper_name}_{date_str}_{model_short}"
 
     def read_paper(self) -> str:
         """

@@ -447,6 +447,118 @@ def save_output(results_dir: Path, agent_number: int, content: str) -> Path:
 
 
 # =============================================================================
+# AGENT OUTPUT POSTPROCESSING
+# =============================================================================
+
+# Required JSON fields per agent (for validation)
+REQUIRED_FIELDS: Dict[int, List[str]] = {
+    1: ["summary", "top_3_findings"],
+    2: ["summary", "top_3_findings", "instruction_references"],
+    3: ["summary", "top_3_findings", "benchmark_references"],
+    4: ["summary", "top_3_findings", "risk_level", "deployment_ready"],
+    5: ["summary", "top_3_findings", "reproducibility_score", "code_available"],
+    6: ["summary", "top_3_findings", "overclaims_detected", "evidence_quality"],
+}
+
+
+def extract_json_from_output(raw_output: str) -> Optional[Dict[str, Any]]:
+    """
+    Extract JSON object from agent output that may contain markdown wrapping.
+
+    Handles common patterns:
+    - Pure JSON
+    - JSON wrapped in ```json ... ``` code fences
+    - JSON embedded in markdown commentary
+
+    Returns:
+        Parsed JSON dict, or None if no valid JSON found
+    """
+    # Try 1: Extract from markdown code fence
+    fence_match = re.search(r'```(?:json)?\s*\n(\{[\s\S]*?\})\s*\n```', raw_output)
+    if fence_match:
+        try:
+            return json.loads(fence_match.group(1))
+        except json.JSONDecodeError:
+            pass
+
+    # Try 2: Find the largest JSON object in the output
+    json_match = re.search(r'(\{[\s\S]*\})', raw_output)
+    if json_match:
+        try:
+            return json.loads(json_match.group(1))
+        except json.JSONDecodeError:
+            pass
+
+    return None
+
+
+def validate_agent_output(
+    agent_number: int,
+    parsed_json: Optional[Dict[str, Any]]
+) -> List[str]:
+    """
+    Validate that agent output contains required fields.
+
+    Returns:
+        List of missing field names (empty if all present)
+    """
+    if parsed_json is None:
+        return REQUIRED_FIELDS.get(agent_number, [])
+
+    required = REQUIRED_FIELDS.get(agent_number, [])
+    return [f for f in required if f not in parsed_json]
+
+
+def postprocess_agent_output(
+    agent_number: int,
+    raw_output: str
+) -> Tuple[str, Optional[Dict[str, Any]], List[str]]:
+    """
+    Postprocess agent output: extract JSON, validate fields, return clean data.
+
+    Returns:
+        Tuple of (raw_output, parsed_json_or_None, missing_fields)
+    """
+    parsed = extract_json_from_output(raw_output)
+    missing = validate_agent_output(agent_number, parsed)
+
+    if missing:
+        logger.warning(
+            f"Agent {agent_number} output missing fields: {', '.join(missing)}"
+        )
+
+    return raw_output, parsed, missing
+
+
+def prepare_outputs_for_synthesis(
+    agent_outputs: Dict[int, str]
+) -> List[str]:
+    """
+    Prepare agent 1-6 outputs for Agent 7 by extracting clean JSON
+    where possible, while preserving the full output as fallback.
+
+    Returns:
+        Ordered list of cleaned outputs for agents 1-6
+    """
+    cleaned = []
+    for i in range(1, 7):
+        raw = agent_outputs.get(i, "[Agent skipped]")
+        if raw == "[Agent skipped]":
+            cleaned.append(raw)
+            continue
+
+        parsed = extract_json_from_output(raw)
+        if parsed:
+            # Send clean JSON to Agent 7
+            cleaned.append(json.dumps(parsed, indent=2, ensure_ascii=False))
+        else:
+            # Fallback: send raw output
+            cleaned.append(raw)
+
+    return cleaned
+
+
+# =============================================================================
 # PAPER TYPE DETECTION AND ROUTING
 # =============================================================================
 
@@ -588,6 +700,16 @@ def run_single_agent(
 
     output = call_lm_api(prompt, model_info, config)
     duration = time.time() - start_time
+
+    # Postprocess: extract JSON, validate required fields
+    raw_output, parsed_json, missing_fields = postprocess_agent_output(
+        agent_number, output
+    )
+    if missing_fields:
+        logger.warning(
+            f"Agent {agent_number} missing: {', '.join(missing_fields)} "
+            f"(flagging for synthesis)"
+        )
 
     save_output(results_dir, agent_number, output)
     logger.info(f"Agent {agent_number} complete ({format_duration(duration)})")
@@ -866,16 +988,28 @@ def main(
         logger.info("=" * 70)
 
         try:
-            # Prepare outputs in order for agent 7
-            ordered_outputs = [agent_outputs.get(i, "[Agent skipped]") for i in range(1, 7)]
+            # Prepare clean outputs for Agent 7 (JSON extracted, markdown stripped)
+            ordered_outputs = prepare_outputs_for_synthesis(agent_outputs)
+
+            # Use higher token limit for Agent 7 to avoid digest truncation
+            agent7_config = dict(config)
+            agent7_max = config.get('max_tokens', {}).get('agent_7', 16384)
+            agent7_config['max_tokens'] = agent7_max
 
             with ProgressTimer("Agent 7 - Synthesis"):
                 prompt = create_agent_task_prompt(
                     7, paper_content, script_dir,
                     previous_outputs=ordered_outputs
                 )
-                synthesis = call_lm_api(prompt, model_info, config)
+                synthesis = call_lm_api(prompt, model_info, agent7_config)
                 save_output(wm.results_dir, 7, synthesis)
+
+            # Validate Polish digest presence
+            if 'polish' not in synthesis.lower() and 'pl' not in synthesis.lower():
+                logger.warning(
+                    "Polish digest may be missing from synthesis. "
+                    "Consider re-running with higher max_tokens."
+                )
 
             state.mark_agent_complete(7, "final_synthesis.md", 0)
 

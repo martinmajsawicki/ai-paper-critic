@@ -63,17 +63,29 @@ Klucze API w `.env` (wzór w `.env.example`).
 ## Output
 
 ```
-results/{PaperName}{Date}{Model}/
+results/{SanitizedName}_{DDMMYYYY}_{Model}/
 ├── final_synthesis.md       ← główny wynik
 ├── agent_00_orchestrator.md
 ├── agent_1_output.md ... agent_6_output.md
 ```
 
+Nazwy folderów są sanityzowane (usuwane URL-e, znaki specjalne, obcinane do 50 znaków).
+
+## Pipeline postprocessing
+
+Między odpowiedzią agenta 1-6 a przekazaniem do Agent 7:
+1. JSON jest ekstraowany z markdown wrappera (obsługa Gemini/DeepSeek)
+2. Wymagane pola są walidowane (risk_level, reproducibility_score, etc.)
+3. Brakujące pola są logowane jako warning
+4. Agent 7 dostaje czyste JSON-y zamiast mieszanki markdown+JSON
+
+Agent 7 ma osobny limit tokenów (16384 vs 8192) — zapobiega obcinaniu digestu polskiego.
+
 ## Konwencje kodu
 
 - Python 3.8+
 - PyMuPDF do ekstrakcji tekstu (PDF, EPUB, XPS, MOBI)
-- Async dla parallel execution
+- ThreadPoolExecutor dla parallel execution
 - Retry z exponential backoff
 - Testy w `tests/` (pytest)
 

@@ -82,3 +82,5 @@ Do not summarize the entire paper. Focus exclusively on:
 - BAD: "Prompt wording affects performance"
 
 Be meticulous. Do not skip any prompts or examples. Preserve all metrics.
+
+**MINIMUM LABELING REQUIREMENT**: You MUST label at least 3 text instructions (P1, P2, P3) and at least 1 visual instruction (V1) if figures exist. If fewer than 3 text instructions exist in the paper, explicitly state: "Only N text instructions found in paper" and label all of them. If no visual instructions exist, state: "No visual instructions found." Do NOT return unlabeled findings.

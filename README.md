@@ -112,7 +112,7 @@ Direct API support: Anthropic Claude, OpenAI GPT, Google Gemini.
 ## Output
 
 ```
-results/{PaperName}{Date}{Model}/
+results/{SanitizedName}_{DDMMYYYY}_{Model}/
 ├── final_synthesis.md       ← start here
 ├── agent_00_orchestrator.md
 ├── agent_1_output.md
