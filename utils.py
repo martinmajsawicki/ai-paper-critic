@@ -712,6 +712,16 @@ class AnalysisState:
         self._save_state()
         logger.debug(f"Agent {agent_number} marked complete")
 
+    def mark_agent_failed(self, agent_number: int, error: str) -> None:
+        """Record a per-agent failure without aborting the whole analysis."""
+        self.state.setdefault('failed_agents', []).append({
+            'agent': agent_number,
+            'error': error,
+            'failed_at': time.strftime('%Y-%m-%d %H:%M:%S')
+        })
+        self._save_state()
+        logger.warning(f"Agent {agent_number} marked as failed (pipeline continues)")
+
     def set_paper_type(self, paper_type: str, routing: Dict[str, str]) -> None:
         """Store paper type and routing decisions from Agent 0."""
         self.state['paper_type'] = paper_type

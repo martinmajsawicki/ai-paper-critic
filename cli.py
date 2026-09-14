@@ -66,11 +66,11 @@ OPENROUTER_MODELS: List[Tuple[str, str]] = [
     ("anthropic/claude-opus-4.6",         "Claude Opus 4.6 (1M ctx, best quality)"),
     ("openai/gpt-5.4",                    "GPT-5.4 (1M ctx, latest OpenAI)"),
     # --- Mid-tier (good balance) ---
-    ("google/gemini-3.1-pro",             "Gemini 3.1 Pro (1M ctx, strong)"),
+    ("google/gemini-3.1-pro-preview",     "Gemini 3.1 Pro (1M ctx, strong)"),
     ("moonshotai/kimi-k2.5",              "Kimi K2.5 (262K ctx, MoE 1T params)"),
     # --- Budget (cost-effective) ---
     ("deepseek/deepseek-v3.2",            "DeepSeek V3.2 (128K ctx, ultra-cheap)"),
-    ("google/gemini-3.1-flash-lite",      "Gemini 3.1 Flash Lite (1M ctx, cheapest)"),
+    ("google/gemini-3.1-flash-lite-preview", "Gemini 3.1 Flash Lite (1M ctx, cheapest)"),
 ]
 
 

@@ -40,3 +40,7 @@ results/
 
 # Presentations (private)
 prezentacja-*.html
+
+# Local prompt archives (history lives in git)
+stare-prompty/
+agents-march-2026-archive/

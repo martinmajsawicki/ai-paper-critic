@@ -136,11 +136,57 @@ def get_friendly_model_name(model_id: str) -> str:
 # API CALL FUNCTIONS
 # =============================================================================
 
+def dump_api_failure(
+    error_dump_dir: Optional[Path],
+    error_dump_label: Optional[str],
+    provider: str,
+    model_id: str,
+    prompt_size_chars: int,
+    failure_kind: str,
+    response_data: Optional[Dict[str, Any]] = None,
+    error_body: Optional[str] = None,
+) -> Optional[Path]:
+    """
+    Write full API failure diagnostics to disk.
+
+    Captures everything the provider returned — finish_reason, safety_ratings,
+    usage, error body — so the user can diagnose without guessing. No-op if
+    the dump dir isn't configured (e.g., early bootstrap failures).
+    """
+    if not error_dump_dir or not error_dump_label:
+        return None
+
+    api_errors_dir = error_dump_dir / "api_errors"
+    try:
+        api_errors_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%H%M%S")
+        path = api_errors_dir / f"{error_dump_label}_{timestamp}.json"
+
+        payload = {
+            "timestamp": datetime.now().isoformat(),
+            "failure_kind": failure_kind,
+            "provider": provider,
+            "model_id": model_id,
+            "prompt_size_chars": prompt_size_chars,
+            "response": response_data,
+            "error_body": error_body,
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False, default=str)
+        logger.error(f"API failure diagnostics written to {path}")
+        return path
+    except Exception as e:
+        logger.error(f"Could not write error dump: {e}")
+        return None
+
+
 def call_lm_api(
     prompt: str,
     model_info: Dict[str, Any],
     config: Dict[str, Any],
-    temperature: Optional[float] = None
+    temperature: Optional[float] = None,
+    error_dump_dir: Optional[Path] = None,
+    error_dump_label: Optional[str] = None,
 ) -> str:
     """
     Make API call to LLM with retry logic.
@@ -150,12 +196,15 @@ def call_lm_api(
         model_info: Provider, model_id, and api_key
         config: Configuration dictionary
         temperature: Override default temperature
+        error_dump_dir: If set, failures write full response to this dir
+        error_dump_label: Label used for the dump file (e.g., "agent_2")
 
     Returns:
         Model response text
 
     Raises:
         RetryError: If all retry attempts fail
+        ValueError: On null content (fast-fail, not retried)
     """
     provider = model_info["provider"]
     model_id = model_info["model_id"]
@@ -169,16 +218,48 @@ def call_lm_api(
     else:
         max_tokens = max_tokens_config
 
+    kwargs = {
+        "prompt": prompt,
+        "model_id": model_id,
+        "api_key": api_key,
+        "temperature": temp,
+        "max_tokens": max_tokens,
+        "config": config,
+        "error_dump_dir": error_dump_dir,
+        "error_dump_label": error_dump_label,
+    }
+
     if provider == "openrouter":
-        return call_openrouter(prompt, model_id, api_key, temp, max_tokens, config)
+        return call_openrouter(**kwargs)
     elif provider == "anthropic":
-        return call_anthropic(prompt, model_id, api_key, temp, max_tokens, config)
+        return call_anthropic(**kwargs)
     elif provider == "openai":
-        return call_openai(prompt, model_id, api_key, temp, max_tokens, config)
+        return call_openai(**kwargs)
     elif provider == "gemini":
-        return call_gemini(prompt, model_id, api_key, temp, max_tokens, config)
+        return call_gemini(**kwargs)
     else:
         raise ValueError(f"Unknown provider: {provider}")
+
+
+def _handle_http_error(
+    e: urllib.error.HTTPError,
+    provider: str,
+    model_id: str,
+    prompt_size: int,
+    error_dump_dir: Optional[Path],
+    error_dump_label: Optional[str],
+) -> None:
+    """Log an HTTPError, dump its body, then re-raise."""
+    try:
+        error_body = e.read().decode()
+    except Exception:
+        error_body = str(e)
+    logger.error(f"{provider} HTTP {e.code}: {error_body[:500]}")
+    dump_api_failure(
+        error_dump_dir, error_dump_label, provider, model_id, prompt_size,
+        failure_kind=f"http_{e.code}", error_body=error_body,
+    )
+    raise
 
 
 @retry_with_backoff(max_retries=3, base_delay=2.0)
@@ -188,37 +269,52 @@ def call_openrouter(
     api_key: str,
     temperature: float,
     max_tokens: int,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    error_dump_dir: Optional[Path] = None,
+    error_dump_label: Optional[str] = None,
 ) -> str:
     """Call OpenRouter API with retry logic."""
     url = "https://openrouter.ai/api/v1/chat/completions"
-
     data = {
         "model": model_id,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": "https://paper-analysis-system.local",
         "X-Title": "Paper Analysis System",
     }
-
     timeout = config.get('timeout', 300)
-
     req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode(),
-        headers=headers,
-        method="POST"
+        url, data=json.dumps(data).encode(), headers=headers, method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        result = json.loads(response.read().decode())
-        return result["choices"][0]["message"]["content"]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as e:
+        _handle_http_error(e, "openrouter", model_id, len(prompt),
+                           error_dump_dir, error_dump_label)
+        return ""  # unreachable
+
+    choice = result.get("choices", [{}])[0]
+    content = choice.get("message", {}).get("content")
+    if content is None:
+        finish_reason = choice.get("finish_reason", "unknown")
+        native_finish = choice.get("native_finish_reason")
+        dump_api_failure(
+            error_dump_dir, error_dump_label, "openrouter", model_id,
+            len(prompt), failure_kind="null_content", response_data=result,
+        )
+        raise ValueError(
+            f"OpenRouter returned null content. "
+            f"finish_reason={finish_reason}, native={native_finish}. "
+            f"See api_errors/ dump for safety_ratings and full response."
+        )
+    return content
 
 
 @retry_with_backoff(max_retries=3, base_delay=2.0)
@@ -228,36 +324,49 @@ def call_anthropic(
     api_key: str,
     temperature: float,
     max_tokens: int,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    error_dump_dir: Optional[Path] = None,
+    error_dump_label: Optional[str] = None,
 ) -> str:
     """Call Anthropic API with retry logic."""
     url = "https://api.anthropic.com/v1/messages"
-
     data = {
         "model": model_id,
         "max_tokens": max_tokens,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
     }
-
     headers = {
         "x-api-key": api_key,
         "anthropic-version": "2023-06-01",
         "content-type": "application/json",
     }
-
     timeout = config.get('timeout', 300)
-
     req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode(),
-        headers=headers,
-        method="POST"
+        url, data=json.dumps(data).encode(), headers=headers, method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        result = json.loads(response.read().decode())
-        return result["content"][0]["text"]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as e:
+        _handle_http_error(e, "anthropic", model_id, len(prompt),
+                           error_dump_dir, error_dump_label)
+        return ""  # unreachable
+
+    blocks = result.get("content", [])
+    text = blocks[0].get("text") if blocks else None
+    if not text:
+        stop_reason = result.get("stop_reason", "unknown")
+        dump_api_failure(
+            error_dump_dir, error_dump_label, "anthropic", model_id,
+            len(prompt), failure_kind="empty_content", response_data=result,
+        )
+        raise ValueError(
+            f"Anthropic returned empty content. stop_reason={stop_reason}. "
+            f"See api_errors/ dump for full response."
+        )
+    return text
 
 
 @retry_with_backoff(max_retries=3, base_delay=2.0)
@@ -267,35 +376,48 @@ def call_openai(
     api_key: str,
     temperature: float,
     max_tokens: int,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    error_dump_dir: Optional[Path] = None,
+    error_dump_label: Optional[str] = None,
 ) -> str:
     """Call OpenAI API with retry logic."""
     url = "https://api.openai.com/v1/chat/completions"
-
     data = {
         "model": model_id,
         "messages": [{"role": "user", "content": prompt}],
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
-
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-
     timeout = config.get('timeout', 300)
-
     req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode(),
-        headers=headers,
-        method="POST"
+        url, data=json.dumps(data).encode(), headers=headers, method="POST"
     )
 
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        result = json.loads(response.read().decode())
-        return result["choices"][0]["message"]["content"]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as e:
+        _handle_http_error(e, "openai", model_id, len(prompt),
+                           error_dump_dir, error_dump_label)
+        return ""  # unreachable
+
+    choice = result.get("choices", [{}])[0]
+    content = choice.get("message", {}).get("content")
+    if content is None:
+        finish_reason = choice.get("finish_reason", "unknown")
+        dump_api_failure(
+            error_dump_dir, error_dump_label, "openai", model_id,
+            len(prompt), failure_kind="null_content", response_data=result,
+        )
+        raise ValueError(
+            f"OpenAI returned null content. finish_reason={finish_reason}. "
+            f"See api_errors/ dump for full response."
+        )
+    return content
 
 
 @retry_with_backoff(max_retries=3, base_delay=2.0)
@@ -305,11 +427,12 @@ def call_gemini(
     api_key: str,
     temperature: float,
     max_tokens: int,
-    config: Dict[str, Any]
+    config: Dict[str, Any],
+    error_dump_dir: Optional[Path] = None,
+    error_dump_label: Optional[str] = None,
 ) -> str:
     """Call Google Gemini API with retry logic."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
-
     data = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -317,19 +440,39 @@ def call_gemini(
             "maxOutputTokens": max_tokens,
         },
     }
-
     timeout = config.get('timeout', 300)
-
     req = urllib.request.Request(
         f"{url}?key={api_key}",
         data=json.dumps(data).encode(),
         headers={"Content-Type": "application/json"},
-        method="POST"
+        method="POST",
     )
 
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        result = json.loads(response.read().decode())
-        return result["candidates"][0]["content"]["parts"][0]["text"]
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as e:
+        _handle_http_error(e, "gemini", model_id, len(prompt),
+                           error_dump_dir, error_dump_label)
+        return ""  # unreachable
+
+    candidates = result.get("candidates") or []
+    candidate = candidates[0] if candidates else {}
+    parts = candidate.get("content", {}).get("parts") or []
+    text = parts[0].get("text") if parts else None
+    if not text:
+        finish_reason = candidate.get("finishReason", "unknown")
+        safety = candidate.get("safetyRatings", [])
+        dump_api_failure(
+            error_dump_dir, error_dump_label, "gemini", model_id,
+            len(prompt), failure_kind="empty_content", response_data=result,
+        )
+        raise ValueError(
+            f"Gemini returned empty content. finishReason={finish_reason}, "
+            f"safety_categories_flagged={[s.get('category') for s in safety if s.get('blocked')]}. "
+            f"See api_errors/ dump for full response."
+        )
+    return text
 
 
 # =============================================================================
@@ -441,7 +584,7 @@ def save_output(results_dir: Path, agent_number: int, content: str) -> Path:
     output_path = results_dir / filename
 
     with open(output_path, 'w', encoding='utf-8') as f:
-        f.write(content)
+        f.write(content or "")
 
     return output_path
 
@@ -450,15 +593,44 @@ def save_output(results_dir: Path, agent_number: int, content: str) -> Path:
 # AGENT OUTPUT POSTPROCESSING
 # =============================================================================
 
-# Required JSON fields per agent (for validation)
+# Required JSON fields per agent (for validation).
+# Updated 2026-05 to match the agent prompt schema in agents/agent_*.md.
+# If you change a prompt's output schema, update this list to match.
 REQUIRED_FIELDS: Dict[int, List[str]] = {
-    1: ["summary", "top_3_findings"],
-    2: ["summary", "top_3_findings", "instruction_references"],
-    3: ["summary", "top_3_findings", "benchmark_references"],
-    4: ["summary", "top_3_findings", "risk_level", "deployment_ready"],
-    5: ["summary", "top_3_findings", "reproducibility_score", "code_available"],
-    6: ["summary", "top_3_findings", "overclaims_detected", "evidence_quality"],
+    1: ["primary_concern", "top_findings", "critical_issues",
+        "no_critical_issues_found"],
+    2: ["primary_concern", "top_findings", "critical_issues",
+        "instruction_references", "no_critical_issues_found",
+        "prompt_sensitivity_brief"],
+    3: ["primary_concern", "top_findings", "critical_issues",
+        "alternative_explanations", "data_leakage_assessment",
+        "comparator_fairness_assessment", "benchmark_references",
+        "no_critical_issues_found"],
+    4: ["primary_concern", "top_findings", "critical_issues",
+        "coi_assessment", "risk_level", "deployment_ready",
+        "no_critical_issues_found"],
+    5: ["primary_concern", "top_findings", "critical_issues",
+        "reproducibility_score", "code_available", "data_available",
+        "statistical_rigor_assessment", "adjudicator_independence_assessment",
+        "no_critical_issues_found"],
+    6: ["primary_concern", "stated_contributions", "claim_evidence_mapping",
+        "overclaims_detected", "misleading_but_true_claims",
+        "limitations_acknowledged", "limitations_not_acknowledged",
+        "no_critical_issues_found", "evidence_quality"],
 }
+
+
+JSON_PARSE_FAILED = "<JSON_PARSE_FAILED>"
+
+
+def _strip_trailing_commas(s: str) -> str:
+    """Remove trailing commas before closing braces/brackets.
+
+    Gemini and other LLMs often emit `[..., ,]` or `{..., }` which is invalid
+    per RFC 8259. This makes the parser tolerant of that single common error.
+    Run brodeur 2026-05-09 lost agent_3 and agent_5 outputs to this exact bug.
+    """
+    return re.sub(r',(\s*[}\]])', r'\1', s)
 
 
 def extract_json_from_output(raw_output: str) -> Optional[Dict[str, Any]]:
@@ -469,15 +641,19 @@ def extract_json_from_output(raw_output: str) -> Optional[Dict[str, Any]]:
     - Pure JSON
     - JSON wrapped in ```json ... ``` code fences
     - JSON embedded in markdown commentary
+    - Trailing commas (RFC 8259 violation, common in Gemini output)
 
     Returns:
         Parsed JSON dict, or None if no valid JSON found
     """
+    if not raw_output:
+        return None
+
     # Try 1: Extract from markdown code fence
     fence_match = re.search(r'```(?:json)?\s*\n(\{[\s\S]*?\})\s*\n```', raw_output)
     if fence_match:
         try:
-            return json.loads(fence_match.group(1))
+            return json.loads(_strip_trailing_commas(fence_match.group(1)))
         except json.JSONDecodeError:
             pass
 
@@ -485,7 +661,7 @@ def extract_json_from_output(raw_output: str) -> Optional[Dict[str, Any]]:
     json_match = re.search(r'(\{[\s\S]*\})', raw_output)
     if json_match:
         try:
-            return json.loads(json_match.group(1))
+            return json.loads(_strip_trailing_commas(json_match.group(1)))
         except json.JSONDecodeError:
             pass
 
@@ -500,10 +676,11 @@ def validate_agent_output(
     Validate that agent output contains required fields.
 
     Returns:
-        List of missing field names (empty if all present)
+        List of missing field names. Sentinel [JSON_PARSE_FAILED] when the
+        parser could not extract any JSON (distinct from "fields missing").
     """
     if parsed_json is None:
-        return REQUIRED_FIELDS.get(agent_number, [])
+        return [JSON_PARSE_FAILED]
 
     required = REQUIRED_FIELDS.get(agent_number, [])
     return [f for f in required if f not in parsed_json]
@@ -522,9 +699,16 @@ def postprocess_agent_output(
     parsed = extract_json_from_output(raw_output)
     missing = validate_agent_output(agent_number, parsed)
 
-    if missing:
+    if missing == [JSON_PARSE_FAILED]:
         logger.warning(
-            f"Agent {agent_number} output missing fields: {', '.join(missing)}"
+            f"Agent {agent_number}: JSON parse failed (likely trailing comma "
+            f"or syntax error in model output). Required fields cannot be "
+            f"validated. Raw text will be passed to synthesis with warning banner."
+        )
+    elif missing:
+        logger.warning(
+            f"Agent {agent_number} output missing required fields: "
+            f"{', '.join(missing)}"
         )
 
     return raw_output, parsed, missing
@@ -537,23 +721,35 @@ def prepare_outputs_for_synthesis(
     Prepare agent 1-6 outputs for Agent 7 by extracting clean JSON
     where possible, while preserving the full output as fallback.
 
+    Missing required fields are filled with an explicit "<MISSING: ...>" marker
+    so Agent 7 can see what's absent rather than silently working around it.
+
     Returns:
         Ordered list of cleaned outputs for agents 1-6
     """
     cleaned = []
     for i in range(1, 7):
         raw = agent_outputs.get(i, "[Agent skipped]")
-        if raw == "[Agent skipped]":
+        # Pass through skip markers and failure markers unchanged
+        if raw.startswith("[Agent") and (
+            "skipped" in raw or "FAILED" in raw
+        ):
             cleaned.append(raw)
             continue
 
         parsed = extract_json_from_output(raw)
         if parsed:
-            # Send clean JSON to Agent 7
+            # Mark missing required fields explicitly so Agent 7 sees the gap
+            for field in REQUIRED_FIELDS.get(i, []):
+                if field not in parsed:
+                    parsed[field] = f"<MISSING: agent {i} did not produce '{field}'>"
             cleaned.append(json.dumps(parsed, indent=2, ensure_ascii=False))
         else:
-            # Fallback: send raw output
-            cleaned.append(raw)
+            # Fallback: send raw output with a visible warning banner
+            cleaned.append(
+                f"<WARNING: agent {i} output did not parse as JSON — raw text follows>\n\n"
+                + raw
+            )
 
     return cleaned
 
@@ -585,27 +781,27 @@ def parse_orchestrator_output(output: str) -> Dict[str, Any]:
         'confidence': 'low'
     }
 
-    # Try to extract JSON from output
-    json_match = re.search(r'\{[\s\S]*"paper_type"[\s\S]*\}', output)
-    if json_match:
-        try:
-            parsed = json.loads(json_match.group())
+    # Use the robust extractor (handles markdown code fences) instead of a
+    # fragile greedy regex that often over/under-matches.
+    parsed = extract_json_from_output(output)
+    if parsed is not None:
+        if 'paper_type' in parsed:
+            result['paper_type'] = parsed['paper_type']
 
-            if 'paper_type' in parsed:
-                result['paper_type'] = parsed['paper_type']
+        if 'orchestration_metadata' in parsed:
+            meta = parsed['orchestration_metadata']
+            result['paper_type'] = meta.get('paper_type', result['paper_type'])
+            result['confidence'] = meta.get('type_confidence', 'low')
 
-            if 'orchestration_metadata' in parsed:
-                meta = parsed['orchestration_metadata']
-                result['paper_type'] = meta.get('paper_type', result['paper_type'])
-                result['confidence'] = meta.get('type_confidence', 'low')
-
-                routing = meta.get('routing_decisions', {})
-                if 'agent_2_prompts' in routing:
-                    decision = routing['agent_2_prompts'].upper()
-                    result['routing_decisions']['agent_2'] = decision in ['ALWAYS', 'ONLY_IF']
-
-        except json.JSONDecodeError:
-            pass
+            routing = meta.get('routing_decisions', {})
+            if 'agent_2_prompts' in routing:
+                decision = str(routing['agent_2_prompts']).upper()
+                result['routing_decisions']['agent_2'] = decision in ['ALWAYS', 'ONLY_IF']
+    else:
+        logger.warning(
+            "Could not extract JSON from Agent 0 output; falling back to "
+            "keyword detection for paper type."
+        )
 
     # Fallback: look for paper type keywords in output
     output_upper = output.upper()
@@ -698,23 +894,38 @@ def run_single_agent(
         orchestrator_output=orchestrator_output
     )
 
-    output = call_lm_api(prompt, model_info, config)
+    output = call_lm_api(
+        prompt, model_info, config,
+        error_dump_dir=results_dir,
+        error_dump_label=f"agent_{agent_number}",
+    )
     duration = time.time() - start_time
 
     # Postprocess: extract JSON, validate required fields
     raw_output, parsed_json, missing_fields = postprocess_agent_output(
         agent_number, output
     )
-    if missing_fields:
+    if missing_fields == [JSON_PARSE_FAILED]:
         logger.warning(
-            f"Agent {agent_number} missing: {', '.join(missing_fields)} "
-            f"(flagging for synthesis)"
+            f"Agent {agent_number}: JSON parse failed; raw text flagged "
+            f"with warning banner for synthesis."
+        )
+    elif missing_fields:
+        logger.warning(
+            f"Agent {agent_number} missing required fields: "
+            f"{', '.join(missing_fields)} (flagging for synthesis)"
         )
 
     save_output(results_dir, agent_number, output)
     logger.info(f"Agent {agent_number} complete ({format_duration(duration)})")
 
     return agent_number, output, duration
+
+
+def _failure_marker(agent_num: int, exc: Exception) -> str:
+    """Produce a marker string that Agent 7 can tell apart from real output."""
+    reason = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
+    return f"[Agent {agent_num} FAILED: {reason}]"
 
 
 def run_agents_sequential(
@@ -727,7 +938,7 @@ def run_agents_sequential(
     state: AnalysisState,
     orchestrator_output: Optional[str] = None
 ) -> Dict[int, str]:
-    """Run agents sequentially."""
+    """Run agents sequentially, tolerating per-agent failures."""
     outputs: Dict[int, str] = {}
 
     for agent_num in agents_to_run:
@@ -749,9 +960,12 @@ def run_agents_sequential(
             )
 
         except Exception as e:
-            logger.error(f"Agent {agent_num} failed: {e}")
-            state.mark_failed(str(e))
-            raise
+            logger.error(
+                f"Agent {agent_num} failed after retries: {e}. "
+                f"Continuing pipeline with remaining agents."
+            )
+            outputs[agent_num] = _failure_marker(agent_num, e)
+            state.mark_agent_failed(agent_num, str(e))
 
     return outputs
 
@@ -766,7 +980,7 @@ def run_agents_parallel(
     state: AnalysisState,
     orchestrator_output: Optional[str] = None
 ) -> Dict[int, str]:
-    """Run agents in parallel using ThreadPoolExecutor."""
+    """Run agents in parallel, tolerating per-agent failures."""
     outputs: Dict[int, str] = {}
     max_workers = config.get('agents', {}).get('parallel_workers', 3)
 
@@ -798,9 +1012,12 @@ def run_agents_parallel(
                     duration
                 )
             except Exception as e:
-                logger.error(f"Agent {agent_num} failed: {e}")
-                state.mark_failed(str(e))
-                raise
+                logger.error(
+                    f"Agent {agent_num} failed after retries: {e}. "
+                    f"Continuing pipeline with remaining agents."
+                )
+                outputs[agent_num] = _failure_marker(agent_num, e)
+                state.mark_agent_failed(agent_num, str(e))
 
     return outputs
 
@@ -872,7 +1089,21 @@ def main(
     logger.info(f"Reading paper: {paper_path}")
     try:
         paper_content = wm.read_paper()
-        logger.info(f"Paper loaded ({len(paper_content):,} characters)")
+        paper_chars = len(paper_content)
+        logger.info(f"Paper loaded ({paper_chars:,} characters)")
+
+        # Size warning — papers above ~400K chars risk prompt overflow on
+        # 200K-token-context models (most Claude/GPT variants). Gemini 2.5
+        # Pro/Flash (1M context) handles this range comfortably.
+        size_warn_threshold = config.get('validation', {}).get(
+            'size_warn_chars', 400000
+        )
+        if paper_chars > size_warn_threshold:
+            logger.warning(
+                f"Paper is large ({paper_chars:,} chars). Context overflow "
+                f"likely on 200K-token models. Consider a 1M-context model "
+                f"(e.g., Gemini 2.5 Pro/Flash) or splitting the paper."
+            )
 
         # Validate paper content
         validation_config = config.get('validation', {})
@@ -915,7 +1146,11 @@ def main(
         try:
             with ProgressTimer("Agent 0 - Orchestrator"):
                 prompt = create_agent_task_prompt(0, paper_content, script_dir)
-                orchestrator_output = call_lm_api(prompt, model_info, config)
+                orchestrator_output = call_lm_api(
+                    prompt, model_info, config,
+                    error_dump_dir=wm.results_dir,
+                    error_dump_label="agent_0",
+                )
                 save_output(wm.results_dir, 0, orchestrator_output)
 
             # Parse routing decisions
@@ -1001,14 +1236,32 @@ def main(
                     7, paper_content, script_dir,
                     previous_outputs=ordered_outputs
                 )
-                synthesis = call_lm_api(prompt, model_info, agent7_config)
+                synthesis = call_lm_api(
+                    prompt, model_info, agent7_config,
+                    error_dump_dir=wm.results_dir,
+                    error_dump_label="agent_7",
+                )
                 save_output(wm.results_dir, 7, synthesis)
 
-            # Validate Polish digest presence
-            if 'polish' not in synthesis.lower() and 'pl' not in synthesis.lower():
+            # Validate Polish digest presence via the JSON structure, not a
+            # substring match (the English version can contain the word
+            # "Polish" and produce a false pass).
+            synthesis_json = extract_json_from_output(synthesis)
+            polish_ok = False
+            if synthesis_json:
+                polish = (
+                    synthesis_json.get("public_digest", {}).get("polish_version")
+                )
+                if isinstance(polish, dict):
+                    polish_text = " ".join(str(v) for v in polish.values() if v)
+                    polish_ok = len(polish_text) > 500
+                elif isinstance(polish, str):
+                    polish_ok = len(polish) > 500
+
+            if not polish_ok:
                 logger.warning(
-                    "Polish digest may be missing from synthesis. "
-                    "Consider re-running with higher max_tokens."
+                    "Polish digest missing or suspiciously short. Consider "
+                    "re-running Agent 7 with higher max_tokens."
                 )
 
             state.mark_agent_complete(7, "final_synthesis.md", 0)
@@ -1036,6 +1289,15 @@ def main(
     logger.info("  - final_synthesis.md  <- START HERE")
     logger.info("  - agent_00_orchestrator.md (paper type detection)")
     logger.info("  - agent_1_output.md through agent_6_output.md")
+
+    failed_agents = state.state.get('failed_agents', [])
+    if failed_agents:
+        logger.warning(
+            f"Pipeline completed with {len(failed_agents)} failed agent(s): "
+            f"{[a['agent'] for a in failed_agents]}. "
+            f"See results/{wm.paper_id}/api_errors/ for diagnostics."
+        )
+        return 2  # partial success
 
     return 0
 
